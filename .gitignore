@@ -1,0 +1,33 @@
+# API Keys and Config
+config.json
+
+# Trace files
+trace_*.json
+trace_*.txt
+*_report.txt
+batch_summary_*.json
+aggregate_analysis.txt
+
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+*.so
+.Python
+env/
+venv/
+ENV/
+build/
+dist/
+*.egg-info/
+
+# IDE
+.vscode/
+.idea/
+*.swp
+*.swo
+*~
+
+# OS
+.DS_Store
+Thumbs.db
