@@ -1,0 +1,47 @@
+{
+  "about": "FrontierMath-inspired problems - research-level mathematical challenges",
+  "source": "https://epoch.ai/frontiermath/tiers-1-4",
+  "difficulty": "Expert-level problems where top AI models (GPT-4, Claude 3.5) score <2%",
+  
+  "tier_1_algebra": [
+    "Let G be a finite group of order n. Prove that if every proper subgroup of G has order dividing n/p for some prime p dividing n, then G is cyclic.",
+    "Find all polynomials P(x) with real coefficients such that P(x^2) = P(x)P(x-1) for all real x.",
+    "Determine all functions f: ℝ → ℝ satisfying f(x+y) = f(x) + f(y) + xy(x+y) for all real x, y."
+  ],
+  
+  "tier_1_analysis": [
+    "Let f: [0,1] → ℝ be continuous with f(0) = f(1) = 0. Prove that there exists a point c in (0,1) such that f(c) = f(c + 1/π) if such a point exists in the domain.",
+    "Determine whether the series Σ(n=1 to ∞) sin(n)/n converges absolutely, conditionally, or diverges.",
+    "Find all continuous functions f: ℝ → ℝ such that f(x+y) = f(x)f(y) - f(xy) for all real x, y."
+  ],
+  
+  "tier_2_number_theory": [
+    "Prove or disprove: For every prime p > 3, there exist integers a, b such that p = a² + 3b² if and only if p ≡ 1 (mod 3).",
+    "Find all positive integers n such that φ(n) divides n, where φ is Euler's totient function.",
+    "Determine all primes p for which 2^p + 3^p is also prime."
+  ],
+  
+  "tier_2_combinatorics": [
+    "A tournament on n vertices has the property that for any three vertices, at least one beats the other two. What is the minimum number of edges in such a tournament?",
+    "Find the number of ways to tile a 3×n rectangle with 1×3 tiles (horizontal or vertical).",
+    "Prove that in any graph with n vertices and more than n²/4 edges, there exists a triangle."
+  ],
+  
+  "tier_3_topology": [
+    "Prove that every continuous bijection from a compact space to a Hausdorff space is a homeomorphism.",
+    "Show that the fundamental group of the Klein bottle is non-abelian.",
+    "Determine whether ℝ² \\ ℚ² (the plane with all points having rational coordinates removed) is path-connected."
+  ],
+  
+  "tier_4_advanced": [
+    "Let V be a vector space over a field F, and let T: V → V be a linear transformation. Prove that if T² = T, then V = ker(T) ⊕ im(T).",
+    "Prove that there are infinitely many primes of the form 4k + 3.",
+    "Show that any finite integral domain is a field."
+  ],
+  
+  "verification_required": [
+    "Find the smallest positive integer n such that n! ends in exactly 100 zeros. Verify your answer by computation.",
+    "Determine all integer solutions to x³ + y³ + z³ = 42. Provide verification.",
+    "Compute the exact value of the integral ∫₀^∞ (sin(x)/x)² dx and verify numerically."
+  ]
+}
