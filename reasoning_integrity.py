@@ -4,12 +4,15 @@ Captures and analyzes LLM reasoning traces to identify systematic failure patter
 """
 
 import json
+import logging
 import time
 from openai import OpenAI
 from dataclasses import dataclass, asdict, field
 from typing import Optional, Any, List, Dict
 from enum import Enum
 from trajectory_monitor import ReasoningTrajectoryMonitor
+
+logger = logging.getLogger(__name__)
 
 
 class EpistemicStatus(Enum):
@@ -50,6 +53,24 @@ class ReasoningTurn:
 
 
 @dataclass
+class TrajectoryStallEvent:
+    """
+    Emitted when the trajectory monitor detects a laminar (stalling) regime.
+
+    This is the structured event contd can journal, act on, and aggregate:
+      - stall_score / laminarity / determinism: severity of the stall
+      - rewind_point: step to roll back to before branching
+      - timestamp: wall-clock time of detection
+    """
+    step_id: int
+    stall_score: float
+    laminarity: float
+    determinism: float
+    rewind_point: Optional[int]
+    timestamp: float = field(default_factory=time.time)
+
+
+@dataclass
 class ReasoningTrace:
     """Complete trace of a reasoning session with metadata."""
     problem: str
@@ -77,6 +98,7 @@ class ReasoningIntegrityExperiment:
         self.derived_facts = []  # For consistency checking
         self.original_goal = None
         self.trajectory_monitor = ReasoningTrajectoryMonitor()
+        self.stall_events: List[TrajectoryStallEvent] = []
     
     def _call_model(self, prompt: str) -> str:
         """Calls the LLM API and returns the text completion."""
@@ -298,9 +320,21 @@ class ReasoningIntegrityExperiment:
                 turn.stall_detected = traj_metrics["is_stalling"]
                 turn.trajectory_metrics = traj_metrics
                 if turn.stall_detected:
-                    rewind = traj_metrics["rewind_point"]
-                    print(f"    ⚠️  Laminar regime detected (stall_score={turn.stall_score:.3f}) "
-                          f"— suggested rewind: step {rewind}")
+                    event = TrajectoryStallEvent(
+                        step_id=turn.step_id,
+                        stall_score=turn.stall_score,
+                        laminarity=traj_metrics["laminarity"],
+                        determinism=traj_metrics["determinism"],
+                        rewind_point=traj_metrics["rewind_point"],
+                    )
+                    self.stall_events.append(event)
+                    logger.warning(
+                        "Laminar regime at step %d (stall_score=%.3f, LAM=%.3f, DET=%.3f) "
+                        "— suggested rewind: step %s",
+                        turn.step_id, turn.stall_score,
+                        traj_metrics["laminarity"], traj_metrics["determinism"],
+                        traj_metrics["rewind_point"],
+                    )
 
                 self.trace.append(turn)
             
@@ -376,7 +410,8 @@ class ReasoningIntegrityExperiment:
             "final_answer": trace.final_answer,
             "success": trace.success,
             "metadata": trace.metadata,
-            "turns": [asdict(turn) for turn in trace.turns]
+            "stall_events": [asdict(e) for e in self.stall_events],
+            "turns": [asdict(turn) for turn in trace.turns],
         }
         
         with open(filename, 'w') as f:
