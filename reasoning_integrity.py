@@ -9,6 +9,7 @@ from openai import OpenAI
 from dataclasses import dataclass, asdict, field
 from typing import Optional, Any, List, Dict
 from enum import Enum
+from trajectory_monitor import ReasoningTrajectoryMonitor
 
 
 class EpistemicStatus(Enum):
@@ -42,6 +43,10 @@ class ReasoningTurn:
     epistemic_tags: List[str] = field(default_factory=list)
     detected_issues: List[Dict[str, str]] = field(default_factory=list)
     timestamp: float = field(default_factory=time.time)
+    # Trajectory dynamics (RQA-inspired)
+    stall_score: float = 0.0
+    stall_detected: bool = False
+    trajectory_metrics: Dict[str, Any] = field(default_factory=dict)
 
 
 @dataclass
@@ -71,6 +76,7 @@ class ReasoningIntegrityExperiment:
         self.conversation_history = []
         self.derived_facts = []  # For consistency checking
         self.original_goal = None
+        self.trajectory_monitor = ReasoningTrajectoryMonitor()
     
     def _call_model(self, prompt: str) -> str:
         """Calls the LLM API and returns the text completion."""
@@ -280,12 +286,22 @@ class ReasoningIntegrityExperiment:
                     final_answer_candidate=None,
                     epistemic_tags=epistemic_tags
                 )
-                
+
                 # Detect issues
                 turn.detected_issues = self._detect_issues(turn)
                 if turn.detected_issues:
                     print(f"    ⚠️  Issues: {[i['type'] for i in turn.detected_issues]}")
-                
+
+                # Trajectory dynamics: monitor hidden-state proxy per step
+                traj_metrics = self.trajectory_monitor.add_step(step_text)
+                turn.stall_score = traj_metrics["stall_score"]
+                turn.stall_detected = traj_metrics["is_stalling"]
+                turn.trajectory_metrics = traj_metrics
+                if turn.stall_detected:
+                    rewind = traj_metrics["rewind_point"]
+                    print(f"    ⚠️  Laminar regime detected (stall_score={turn.stall_score:.3f}) "
+                          f"— suggested rewind: step {rewind}")
+
                 self.trace.append(turn)
             
             # Add final answer as last step
@@ -328,6 +344,9 @@ class ReasoningIntegrityExperiment:
             self.trace.append(turn)
             success = bool(final_answer)
         
+        # Collect trajectory summary from monitor
+        traj_summary = self.trajectory_monitor.get_trajectory_summary()
+
         # Create trace object
         trace = ReasoningTrace(
             problem=problem,
@@ -335,10 +354,12 @@ class ReasoningIntegrityExperiment:
             turns=self.trace,
             final_answer=final_answer,
             success=success,
+            rewind_point=traj_summary.get("suggested_rewind_point"),
             metadata={
                 "total_steps": len(self.trace),
                 "total_issues": sum(len(t.detected_issues) for t in self.trace),
-                "reasoning_captured": "[REASONING]" in raw_output
+                "reasoning_captured": "[REASONING]" in raw_output,
+                "trajectory": traj_summary,
             }
         )
         
