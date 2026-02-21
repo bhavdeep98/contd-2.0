@@ -37,6 +37,7 @@ class PostMortemAnalyzer:
             "epistemic_analysis": self._analyze_epistemic_status(),
             "consistency_check": self._check_consistency(),
             "goal_tracking": self._track_goal_adherence(),
+            "trajectory_dynamics": self._analyze_trajectory_dynamics(),
             "recommendations": self._generate_recommendations()
         }
     
@@ -223,6 +224,84 @@ class PostMortemAnalyzer:
             "interpretation": "Strong" if avg_adherence > 0.15 else "Weak" if avg_adherence < 0.08 else "Moderate"
         }
     
+    def _analyze_trajectory_dynamics(self) -> Dict[str, Any]:
+        """
+        Analyzes reasoning trajectory dynamics from RQA-inspired metrics
+        stored per turn during execution.
+
+        Interprets:
+          - LAM (Laminarity): fraction of consecutive step-pairs that are
+            semantically near-identical — high LAM = stalling
+          - DET (Determinism): mean pairwise similarity across all steps —
+            high DET = reasoning is looping rather than exploring
+          - stall_onset_step: where laminar regime first appeared
+          - suggested_rewind_point: where to roll back to escape the stall
+        """
+        # Pull trajectory summary from trace metadata if present
+        traj_meta = self.trace_data.get("metadata", {}).get("trajectory", {})
+
+        # Fall back to computing from per-turn metrics if summary is absent
+        stall_scores = traj_meta.get("stall_scores") or [
+            t.get("trajectory_metrics", {}).get("stall_score", 0.0)
+            for t in self.turns
+            if t.get("trajectory_metrics")
+        ]
+        stall_detected_steps = [
+            t["step_id"]
+            for t in self.turns
+            if t.get("stall_detected", False)
+        ]
+
+        laminarity = traj_meta.get("laminarity", 0.0)
+        determinism = traj_meta.get("determinism", 0.0)
+        stall_onset = traj_meta.get("stall_onset_step")
+        rewind_point = traj_meta.get("suggested_rewind_point")
+        peak_stall = traj_meta.get("peak_stall_score", max(stall_scores) if stall_scores else 0.0)
+        avg_stall = traj_meta.get(
+            "avg_stall_score",
+            sum(stall_scores) / len(stall_scores) if stall_scores else 0.0,
+        )
+
+        # Interpret regime
+        if laminarity > 0.6:
+            regime = "laminar"
+            regime_description = (
+                "High laminarity: reasoning remained in a localized semantic region "
+                "for many consecutive steps — classic stalling behaviour."
+            )
+        elif laminarity > 0.35:
+            regime = "transitional"
+            regime_description = (
+                "Moderate laminarity: some stalling detected but reasoning still "
+                "showed signs of progression."
+            )
+        else:
+            regime = "exploratory"
+            regime_description = (
+                "Low laminarity: reasoning trajectory moved through diverse "
+                "regions of representation space — active exploration."
+            )
+
+        det_interpretation = (
+            "Reasoning exhibits strong structural loops (DET > 0.6) — "
+            "model may be cycling through the same sub-problems."
+            if determinism > 0.6
+            else "Reasoning structure appears varied."
+        )
+
+        return {
+            "laminarity": round(laminarity, 4),
+            "determinism": round(determinism, 4),
+            "peak_stall_score": round(peak_stall, 4),
+            "avg_stall_score": round(avg_stall, 4),
+            "stall_onset_step": stall_onset,
+            "suggested_rewind_point": rewind_point,
+            "stall_detected_steps": stall_detected_steps,
+            "regime": regime,
+            "regime_description": regime_description,
+            "det_interpretation": det_interpretation,
+        }
+
     def _generate_recommendations(self) -> List[str]:
         """Generates actionable recommendations based on analysis."""
         recommendations = []
@@ -251,9 +330,26 @@ class PostMortemAnalyzer:
                 "Increase epistemic rigor: Tag all claims with their justification source."
             )
         
+        # Based on trajectory dynamics
+        traj = self._analyze_trajectory_dynamics()
+        if traj["regime"] == "laminar":
+            rewind = traj["suggested_rewind_point"]
+            onset = traj["stall_onset_step"]
+            recommendations.append(
+                f"Laminar regime detected (LAM={traj['laminarity']:.2f}): reasoning stalled "
+                f"from step {onset}. Consider rolling back to step {rewind} and branching "
+                f"to an alternate reasoning path before committing further state."
+            )
+        if traj["determinism"] > 0.6:
+            recommendations.append(
+                f"High determinism (DET={traj['determinism']:.2f}): reasoning structure shows "
+                f"repeated loops. Inject a diversity-forcing prompt or increase sampling "
+                f"temperature to escape the attractor."
+            )
+
         if not recommendations:
             recommendations.append("No critical issues detected. Continue monitoring for edge cases.")
-        
+
         return recommendations
     
     def generate_report(self, output_file: str = None) -> str:
@@ -288,7 +384,23 @@ Pattern {i}: {pattern['type'].upper()}
   Detection Strategy: {pattern['detection_strategy']}
 """
         
+        traj = analysis['trajectory_dynamics']
         report += f"""
+{'='*70}
+REASONING TRAJECTORY DYNAMICS (RQA-inspired)
+{'='*70}
+  Regime:              {traj['regime'].upper()}
+  Laminarity (LAM):    {traj['laminarity']}   (fraction of consecutive steps that stall)
+  Determinism (DET):   {traj['determinism']}   (mean pairwise similarity — loop indicator)
+  Peak Stall Score:    {traj['peak_stall_score']}
+  Avg Stall Score:     {traj['avg_stall_score']}
+  Stall Onset Step:    {traj['stall_onset_step']}
+  Suggested Rewind:    Step {traj['suggested_rewind_point']}
+  Stall Flagged Steps: {traj['stall_detected_steps']}
+
+  {traj['regime_description']}
+  {traj['det_interpretation']}
+
 {'='*70}
 EPISTEMIC ANALYSIS
 {'='*70}
