@@ -18,6 +18,7 @@ without changing the monitoring logic.
 
 import logging
 import math
+from dataclasses import dataclass
 from typing import Callable, Dict, List, Optional, Any
 
 logger = logging.getLogger(__name__)
@@ -28,6 +29,80 @@ logger = logging.getLogger(__name__)
 
 # An Embedder is any callable: text -> L2-normalized sparse vector {term: weight}
 Embedder = Callable[[str], Dict[str, float]]
+
+# ---------------------------------------------------------------------------
+# Sparse vector helpers (used for LT-style geometry signals)
+# ---------------------------------------------------------------------------
+
+def _subtract_sparse(a: Dict[str, float], b: Dict[str, float]) -> Dict[str, float]:
+    """Sparse vector subtraction: {k: a[k] - b[k]} over the union of keys."""
+    result = dict(a)
+    for k, v in b.items():
+        result[k] = result.get(k, 0.0) - v
+    return {k: v for k, v in result.items() if v != 0.0}
+
+
+def _norm_sparse(v: Dict[str, float]) -> float:
+    """L2 norm of a sparse vector."""
+    return math.sqrt(sum(x * x for x in v.values()))
+
+
+def _cosine_vectors(a: Dict[str, float], b: Dict[str, float]) -> float:
+    """Cosine between two (possibly unnormalized) sparse vectors."""
+    if not a or not b:
+        return 0.0
+    dot = sum(a.get(k, 0.0) * v for k, v in b.items())
+    norm_a = _norm_sparse(a)
+    norm_b = _norm_sparse(b)
+    if norm_a == 0.0 or norm_b == 0.0:
+        return 0.0
+    return dot / (norm_a * norm_b)
+
+
+# ---------------------------------------------------------------------------
+# TraceScore: combined quality signal for branch selection
+# ---------------------------------------------------------------------------
+
+# Default weights for the quality formula.  Positive = reward, negative = penalty.
+# Calibrated for the default TF embedder; re-tune when using dense embeddings.
+DEFAULT_QUALITY_WEIGHTS: Dict[str, float] = {
+    "aligned_change": 1.0,   # directed progress toward a goal (best predictor)
+    "net_change": 0.5,        # overall displacement (secondary)
+    "cumulative_change": -0.3, # total path length per step (penalise wandering)
+    "laminarity": -1.0,       # local stalling (strong penalty)
+    "determinism": -0.5,      # global looping (moderate penalty)
+}
+
+
+@dataclass
+class TraceScore:
+    """
+    Combined trajectory quality signal for a reasoning chain at a given step.
+
+    LAM/DET fields come from RQA-inspired PR-1 metrics (recurrence-based).
+    net_change / cumulative_change / aligned_change are geometry signals
+    inspired by the Latent Trajectory (LT) paper — they measure how directed
+    and efficient the reasoning path is in embedding space.
+
+    quality combines all into a single comparable scalar for branch selection:
+    higher quality = more promising branch to continue.
+    """
+    laminarity: float           # fraction of consecutive-pair sims > threshold
+    determinism: float          # mean pairwise similarity (loop proxy)
+    stall_slope: float          # rate of worsening stall (positive = accelerating)
+    rewind_index: Optional[int] # step to roll back to on intervention
+
+    # LT-style geometry (Paper 2 signals)
+    net_change: float           # ||h_N - h_1|| / sqrt(2)  — directed displacement
+    cumulative_change: float    # (Σ||Δh_i||) / (N-1)     — avg step displacement
+    aligned_change: float       # avg cos(Δh_i, h_N-h_1)  — directional consistency
+
+    quality: float              # weighted combination; higher = better
+
+
+# ---------------------------------------------------------------------------
+# Embedding types and default implementation
+# ---------------------------------------------------------------------------
 
 
 def _tokenize(text: str) -> List[str]:
@@ -314,3 +389,115 @@ class ReasoningTrajectoryMonitor:
         if onset > len(self._stall_scores):
             return None
         return onset
+
+    # ------------------------------------------------------------------
+    # TraceScore — combined quality signal for branch comparison
+    # ------------------------------------------------------------------
+
+    def score(
+        self,
+        quality_weights: Optional[Dict[str, float]] = None,
+    ) -> TraceScore:
+        """
+        Compute a TraceScore summarising the quality of the current trajectory.
+
+        Combines RQA-inspired LAM/DET metrics with LT-paper geometry signals
+        (net_change, cumulative_change, aligned_change) into a single quality
+        scalar for comparing candidate branches during a stall intervention.
+
+        Args:
+            quality_weights: override the default weighting of each signal.
+                             Positive = reward, negative = penalty.
+                             Defaults to DEFAULT_QUALITY_WEIGHTS.
+
+        Returns:
+            TraceScore with all fields populated.
+        """
+        weights = quality_weights if quality_weights is not None else DEFAULT_QUALITY_WEIGHTS
+
+        lam = self._compute_laminarity()
+        det = self._compute_determinism()
+        slope = self._compute_stall_slope()
+        rewind = self.suggest_rewind_point()
+        net_ch, cum_ch, aligned_ch = self._compute_lt_signals()
+
+        quality = (
+            weights.get("aligned_change", 0.0) * aligned_ch
+            + weights.get("net_change", 0.0) * net_ch
+            + weights.get("cumulative_change", 0.0) * cum_ch  # weight should be negative
+            + weights.get("laminarity", 0.0) * lam             # weight should be negative
+            + weights.get("determinism", 0.0) * det            # weight should be negative
+        )
+
+        return TraceScore(
+            laminarity=round(lam, 4),
+            determinism=round(det, 4),
+            stall_slope=round(slope, 4),
+            rewind_index=rewind,
+            net_change=round(net_ch, 4),
+            cumulative_change=round(cum_ch, 4),
+            aligned_change=round(aligned_ch, 4),
+            quality=round(quality, 4),
+        )
+
+    def _compute_lt_signals(self) -> tuple:
+        """
+        Compute LT-paper geometry signals on the current embedding sequence.
+
+        Returns (net_change, cumulative_change_per_step, aligned_change):
+
+          net_change:              ||h_N - h_1|| / sqrt(2)
+                                   Normalised to [0, 1] using the max possible
+                                   distance between two unit vectors (sqrt(2)).
+                                   High value = model moved far from starting point.
+
+          cumulative_change_per_step: (Σ||h_i - h_{i-1}||) / (N-1)
+                                   Average per-step displacement. High = wandering.
+
+          aligned_change:          avg cos(Δh_i, h_N - h_1)
+                                   How consistently each step moved toward the
+                                   final position. High = directed progress.
+        """
+        n = len(self._embeddings)
+        if n < 2:
+            return 0.0, 0.0, 0.0
+
+        h_first = self._embeddings[0]
+        h_last = self._embeddings[-1]
+
+        direction = _subtract_sparse(h_last, h_first)   # h_N - h_1
+        net_ch = _norm_sparse(direction) / math.sqrt(2)  # normalise to [0,1]
+
+        deltas = [
+            _subtract_sparse(self._embeddings[i], self._embeddings[i - 1])
+            for i in range(1, n)
+        ]
+
+        step_norms = [_norm_sparse(d) for d in deltas]
+        cum_ch = sum(step_norms) / max(n - 1, 1)
+
+        if net_ch == 0.0:
+            # No net movement — cannot define a direction; aligned_change is 0
+            aligned_ch = 0.0
+        else:
+            cosines = [_cosine_vectors(d, direction) for d in deltas]
+            aligned_ch = sum(cosines) / len(cosines)
+
+        return net_ch, cum_ch, round(aligned_ch, 6)
+
+    def _compute_stall_slope(self) -> float:
+        """
+        Rate of change of stall_score over recent steps.
+
+        Compares the first and second halves of the last 6 stall_scores.
+        Positive = stalling is accelerating (worsening).
+        Negative = stalling is plateauing or recovering.
+        """
+        n = len(self._stall_scores)
+        if n < 4:
+            return 0.0
+        recent = self._stall_scores[-min(n, 6):]
+        mid = len(recent) // 2
+        first_avg = sum(recent[:mid]) / mid
+        second_avg = sum(recent[mid:]) / (len(recent) - mid)
+        return second_avg - first_avg
